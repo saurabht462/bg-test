@@ -1,83 +1,91 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Location from 'expo-location';
-import * as TaskManager from 'expo-task-manager';
+import { database, LocationRecord } from '@/service/db';
+import { requestPermissions, startTracking, stopTracking } from '@/service/locationService';
 import React, { useEffect, useState } from 'react';
-import { Button, ScrollView, Text, View } from 'react-native';
-
-const LOCATION_TASK = 'background-location-task';
-
-TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: any) => {
-    if (error) {
-        console.error(error);
-        return;
-    }
-    if (data) {
-        const { locations } = data;
-        const location = locations[0];
-        const newLocation = {
-            latitude: location.coords.latitude,
-            longitude: location.coords.longitude,
-            speed: location.coords.speed,
-            timestamp: new Date(location.timestamp).toISOString(),
-        };
-        const stored = (await AsyncStorage.getItem('locations')) || '[]';
-        const arr = JSON.parse(stored);
-        arr.push(newLocation);
-        await AsyncStorage.setItem('locations', JSON.stringify(arr));
-        console.log('[BACKGROUND]', newLocation);
-    }
-});
+import { ActivityIndicator, Alert, Button, ScrollView, Text, View } from 'react-native';
 
 export default function App() {
-    const [locations, setLocations] = useState<any[]>([]);
+    const [locations, setLocations] = useState<LocationRecord[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [tracking, setTracking] = useState(false);
 
     useEffect(() => {
+        let interval: NodeJS.Timeout;
+
         (async () => {
-            const { status: foreground } = await Location.requestForegroundPermissionsAsync();
-            if (foreground === 'granted') {
-                const { status: background } = await Location.requestBackgroundPermissionsAsync();
-                if (background === 'granted') {
-                    await Location.startLocationUpdatesAsync(LOCATION_TASK, {
-                        accuracy: Location.Accuracy.BestForNavigation,
-                        distanceInterval: 0,
-                        timeInterval: 1000,
-                        showsBackgroundLocationIndicator: true,
-                        foregroundService: {
-                            notificationTitle: 'Location Active',
-                            notificationBody: 'Tracking your location',
-                        },
-                    });
+            try {
+                const granted = await requestPermissions();
+                if (!granted) {
+                    Alert.alert('Permission Required', 'Enable location permissions in Settings.');
+                    return;
                 }
+
+                await startTracking();
+                setTracking(true);
+
+                interval = setInterval(() => setLocations(database.getLocations()), 2000);
+            } catch (err) {
+                console.error(err);
+                Alert.alert('Error', String(err));
+            } finally {
+                setLoading(false);
             }
-
-            const stored = (await AsyncStorage.getItem('locations')) || '[]';
-            setLocations(JSON.parse(stored));
-
-            const interval = setInterval(async () => {
-                const stored = (await AsyncStorage.getItem('locations')) || '[]';
-                setLocations(JSON.parse(stored));
-            }, 2000);
-
-            return () => clearInterval(interval);
         })();
+
+        return () => {
+            if (interval) clearInterval(interval);
+        };
     }, []);
 
-    const clearLocations = async () => {
-        await AsyncStorage.removeItem('locations');
+    const handleStop = async () => {
+        await stopTracking();
+        setTracking(false);
+    };
+
+    const handleStart = async () => {
+        await startTracking();
+        setTracking(true);
+    };
+
+    const handleClear = () => {
+        database.clearLocations();
         setLocations([]);
     };
 
+    if (loading) {
+        return (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+                <ActivityIndicator size="large" />
+                <Text>Initializing...</Text>
+            </View>
+        );
+    }
+
     return (
-        <View style={{ flex: 1, padding: 20, paddingTop: 50 }}>
-            <Text style={{ fontSize: 20, fontWeight: 'bold', marginBottom: 10 }}>
-                Background Location Test (Expo)
-            </Text>
-            <Button title="Clear Locations" onPress={clearLocations} />
-            <ScrollView style={{ marginTop: 20 }}>
-                {locations.map((loc, idx) => (
-                    <Text key={idx} style={{ marginBottom: 5 }}>
-                        {idx + 1}. Lat: {loc.latitude.toFixed(5)}, Lon: {loc.longitude.toFixed(5)}, Speed: {loc.speed || 0} m/s
-                    </Text>
+        <View style={{ flex: 1, padding: 20, paddingTop: 50, backgroundColor: '#f5f5f5' }}>
+            <Text style={{ fontSize: 24, fontWeight: 'bold', marginBottom: 10 }}>Location Tracker</Text>
+
+            <View style={{ marginBottom: 15 }}>
+                <Text>Status: {tracking ? 'Tracking' : 'Stopped'}</Text>
+                <Text>Total Locations: {locations.length}</Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 15 }}>
+                {tracking ? (
+                    <Button title="Stop Tracking" onPress={handleStop} color="#f44336" />
+                ) : (
+                    <Button title="Start Tracking" onPress={handleStart} color="#4caf50" />
+                )}
+                <Button title="Clear All" onPress={handleClear} color="#ff9800" />
+            </View>
+
+            <ScrollView>
+                {locations.map((loc) => (
+                    <View key={loc.id} style={{ padding: 10, backgroundColor: '#fff', marginBottom: 8, borderRadius: 6 }}>
+                        <Text>#{loc.id} - {new Date(loc.timestamp).toLocaleTimeString()}</Text>
+                        <Text>{loc.latitude.toFixed(6)}, {loc.longitude.toFixed(6)}</Text>
+                        <Text>{((loc.speed || 0) * 3.6).toFixed(1)} km/h</Text>
+                        {loc.accuracy && <Text>🎯 ±{loc.accuracy.toFixed(1)} m</Text>}
+                    </View>
                 ))}
             </ScrollView>
         </View>
